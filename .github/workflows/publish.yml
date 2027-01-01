@@ -1,0 +1,46 @@
+name: Publish
+
+on:
+  push:
+    branches: ["incoming/**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the files together and check them
+        run: |
+          mkdir files
+          while read -r _ name; do cat "incoming/parts/$name.part"* > "files/$name"; done < incoming/SHA256SUMS
+          cd files && sha256sum --check --strict ../incoming/SHA256SUMS
+      - name: Publish the release and the newest build
+        run: |
+          set -euo pipefail
+          . incoming/release.env
+          cd files
+          gh release view "$TAG" > /dev/null 2>&1 \
+            || gh release create "$TAG" --target main --prerelease --latest=false --title "$TITLE" --notes "$NOTES"
+          gh release upload "$TAG" --clobber -- *
+          gh release view "$ROLLING_TAG" > /dev/null 2>&1 \
+            || gh release create "$ROLLING_TAG" --target main --prerelease --latest=false --title "$ROLLING_TITLE" --notes "$ROLLING_NOTES"
+          before="$(gh release view "$ROLLING_TAG" --json assets --jq '.assets[].name')"
+          # release.json names the other files, so it goes last.
+          for name in *; do [ "$name" = release.json ] || gh release upload "$ROLLING_TAG" --clobber "$name"; done
+          if [ -f release.json ]; then gh release upload "$ROLLING_TAG" --clobber release.json; fi
+          for name in $before; do [ -f "$name" ] || gh release delete-asset "$ROLLING_TAG" "$name" --yes; done
+      - name: Remove the incoming branch
+        run: gh api --method DELETE "repos/$GH_REPO/git/refs/heads/${GITHUB_REF#refs/heads/}"
